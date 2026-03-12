@@ -1,0 +1,121 @@
+import { test, expect } from '../fixtures';
+
+function randomName(length = 6) {
+  const letters = 'abcdefghijklmnopqrstuvwxyz';
+  let name = '';
+  for (let i = 0; i < length; i++) name += letters[Math.floor(Math.random() * letters.length)];
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+
+function randomUzPhone() {
+  const operators = ['98', '77'];
+  const op = operators[Math.floor(Math.random() * operators.length)];
+  const seven = String(Math.floor(Math.random() * 10_000_000)).padStart(7, '0');
+
+  return {
+    digits9: `${op}${seven}`,  
+    digitsForLogs: `998${op}${seven}`
+  };
+}
+
+
+async function setPhoneMasked(input, digits9) {
+  const targetValue = `+998 ${digits9}`;
+
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    await input.click();
+    await input.evaluate((el, v) => {
+      el.focus();
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.blur();
+    }, targetValue);
+
+    await input.page().waitForTimeout(150);
+
+    const val = await input.inputValue();
+    const onlyDigits = val.replace(/\D/g, '');
+    const tail9 = onlyDigits.slice(-9);
+
+    if (tail9 === digits9) return;
+
+    if (attempt === 5) {
+      throw new Error(
+        `Phone mask failed after ${attempt} attempts. value="${val}" digitsOnly="${onlyDigits}" expectedTail="${digits9}"`
+      );
+    }
+  }
+}
+
+async function getLatestUstaborCodeFromLogs(logsPage, phoneDigits) {
+    await logsPage.goto('https://ka8rms.bildrlist.com/logs/sms');
+    await logsPage.waitForTimeout(3000);
+  
+    // login
+    await logsPage.locator('#form_data_login').fill('automation');
+    await logsPage.locator('#form_data_password').fill('123456');
+    await logsPage.getByRole('button', { name: 'Войти' }).click();
+    await logsPage.waitForTimeout(3000);
+  
+    // find row with phone
+    const row = logsPage.locator('tr', { hasText: phoneDigits }).first();
+    await expect(row).toBeVisible({ timeout: 30000 });
+  
+    // find the actual message cell inside that row
+    const tds = row.locator('td');
+    const tdCount = await tds.count();
+  
+    let msg = '';
+    for (let i = 0; i < tdCount; i++) {
+      const text = (await tds.nth(i).innerText()).trim();
+      if (text.includes('Ustabor.uz') || text.includes('Код подтверждения')) {
+        msg = text;
+        break;
+      }
+    }
+
+    const match = msg.match(/Ustabor\.uz:\s*(\d{4,6})/);
+    if (!match) throw new Error(`Could not extract code from message: ${msg}`);
+  
+    return match[1];
+  }
+  
+  
+
+test('registration заказчик with sms code', async ({ page, context }) => {
+  test.setTimeout(300000);
+
+  const name = randomName();
+  const phone = randomUzPhone();
+
+  await page.goto('https://www.bildrlist.com/ru');
+
+  await page.getByRole('link', { name: 'Войти' }).click();
+  await page.waitForTimeout(5000);
+
+  await page.getByRole('link', { name: 'РЕГИСТРАЦИЯ' }).click();
+  await page.getByText('Я Заказчик').click();
+  await page.waitForTimeout(5000);
+
+  await page.getByRole('textbox', { name: 'Имя' }).fill(name);
+
+  // phone input (mask-proof)
+  const phoneInput = page.getByRole('textbox', { name: '+' });
+  await setPhoneMasked(phoneInput, phone.digits9);
+
+  await page.getByRole('button', { name: 'Зарегистрироваться' }).click();
+  await page.waitForTimeout(3000);
+
+  const logsPage = await context.newPage();
+  const code = await getLatestUstaborCodeFromLogs(logsPage, phone.digitsForLogs);
+  await logsPage.close();
+  await page.waitForTimeout(3000);
+  await page.getByRole('textbox', { name: 'Код подтверждения *' }).fill(code);
+  await page.waitForTimeout(3000);
+  await page.getByRole('button', { name: 'Подтвердить' }).click();
+  await page.waitForTimeout(3000);
+  console.log({ name, phoneUI: `+998 ${phone.digits9}`, code });
+  await page.waitForTimeout(3000);
+});
